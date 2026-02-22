@@ -1,0 +1,2 @@
+# MsSqlScripts
+Scripts for MsSql
