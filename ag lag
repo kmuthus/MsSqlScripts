@@ -1,0 +1,61 @@
+abhinav 
+index
+sp_blitzindex @DatabaseNAme='Alexis',@TableNAme='FinancialDetailAddendum' 
+
+
+
+---to be run on primary
+
+
+	IF OBJECT_ID('tempdb..#redo_snapshots') IS NOT NULL
+	    DROP TABLE #redo_snapshots;
+
+	CREATE TABLE #redo_snapshots (
+	    sample_time         DATETIME,
+	    redo_queue_kb       BIGINT,
+	    redo_rate_kb_sec    BIGINT,
+	    estimated_minutes   DECIMAL(10,1)
+	);
+
+	DECLARE @i              INT = 1;
+	DECLARE @prev_queue     BIGINT = NULL;
+	DECLARE @prev_rate      BIGINT = NULL;
+	DECLARE @curr_queue     BIGINT;
+	DECLARE @curr_rate      BIGINT;
+	DECLARE @curr_eta       DECIMAL(10,1);
+	DECLARE @drained        BIGINT;
+	DECLARE @rate_change    BIGINT;
+	DECLARE @msg            VARCHAR(500);
+
+	WHILE @i <= 30  -- 30 samples x 30 sec = 15 minutes
+	BEGIN
+	    SELECT
+	        @curr_queue = drs.redo_queue_size,
+	        @curr_rate  = drs.redo_rate,
+	        @curr_eta   = CAST((drs.redo_queue_size / NULLIF(drs.redo_rate,0)) / 60.0 AS DECIMAL(10,1))
+	    FROM sys.dm_hadr_database_replica_states drs
+	    JOIN sys.availability_replicas ar
+	        ON drs.replica_id = ar.replica_id
+	    WHERE drs.is_local = 0
+	      AND db_name(drs.database_id) = 'Alexis'
+	      AND ar.replica_server_name   = 'P0C-C1-SQL03';
+
+	    SET @drained      = ISNULL(@prev_queue - @curr_queue, 0);
+	    SET @rate_change  = ISNULL(@curr_rate  - @prev_rate,  0);
+
+	    SET @msg =
+	        '[' + CONVERT(VARCHAR, GETDATE(), 108) + ']' +
+	        '  Queue: '    + CAST(CAST(@curr_queue/1024.0 AS DECIMAL(10,1)) AS VARCHAR) + ' MB' +
+	        '  Rate: '     + CAST(@curr_rate  AS VARCHAR) + ' KB/s' +
+	        '  Drained: '  + CAST(@drained    AS VARCHAR) + ' KB' +
+	        '  RateChg: '  + CAST(@rate_change AS VARCHAR) + ' KB/s' +
+	        '  ETA: '      + CAST(@curr_eta   AS VARCHAR) + ' mins';
+
+	    RAISERROR(@msg, 0, 1) WITH NOWAIT;
+
+	    SET @prev_queue = @curr_queue;
+	    SET @prev_rate  = @curr_rate;
+	    SET @i += 1;
+
+	    WAITFOR DELAY '00:00:30';
+	END
